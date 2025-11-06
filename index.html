@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Game Buat Orang Gabuts</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"/>
+  <style>
+    :root{
+      --sky:#77C5FF;
+      --ground:#228B22;
+      --ui:#cc33ff;
+      --ui-dark:#8822aa;
+      --text: #fff;
+    }
+    html,body{height:100%;margin:0;background:var(--sky);-webkit-user-select:none;user-select:none;touch-action:none;}
+    #gameWrap{position:relative;width:100%;height:100vh;overflow:hidden}
+    canvas{display:block;background:var(--sky);width:100%;height:100%;}
+    /* GUI */
+    .ui-top {
+      position:absolute; left:16px; top:12px; color:var(--text); font-family:Arial, sans-serif;
+      text-shadow:0 2px 4px rgba(0,0,0,0.4);
+      font-weight:bold;
+    }
+    .ui-top .score { position:absolute; right:16px; left:auto; top:12px; text-align:right; }
+    .ui-bottom {
+      position:absolute; right:12px; bottom:18px; display:flex; gap:12px; align-items:flex-end;
+    }
+    .btn {
+      background:var(--ui); border:none; color:var(--text); font-size:20px; padding:14px 18px;
+      border-radius:14px; box-shadow:0 6px var(--ui-dark); touch-action: manipulation;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .btn:active{transform:translateY(4px); box-shadow:0 2px var(--ui-dark);}
+    #restartBtn{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:none;padding:12px 20px;border-radius:10px;background:#ff4d4d;color:white;font-size:18px;box-shadow:0 6px #aa3333}
+    /* small screens tweak */
+    @media (max-width:500px){
+      .btn{padding:12px 14px;font-size:18px;border-radius:12px}
+    }
+  </style>
+</head>
+<body>
+  <div id="gameWrap">
+    <canvas id="game"></canvas>
+
+    <div class="ui-top" id="uiLives">❤️ Nyawa: 10</div>
+    <div class="ui-top score" id="uiScore">Skor: 0</div>
+
+    <div class="ui-bottom">
+      <button id="powerBtn" class="btn">⚡ Power</button>
+      <button id="jumpBtn" class="btn">⤴️ Lompat</button>
+    </div>
+
+    <button id="restartBtn">Restart</button>
+  </div>
+
+<script>
+(() => {
+  // -------------------------
+  // Setup canvas & scaling
+  // -------------------------
+  const canvas = document.getElementById('game'), ctx = canvas.getContext('2d');
+  function resize(){
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // -------------------------
+  // Game variables
+  // -------------------------
+  let lastTs = 0;
+  let running = true;
+  let score = 0;
+  let health = 10;
+  const gravity = 0.7;
+  let baseSpeed = 8;        // scroll speed
+  let speedIncreaseTimer = 0;
+
+  // Player (ball) stays horizontally fixed (relative)
+  const player = {
+    x: Math.round(canvas.width * 0.18),
+    y: 0,
+    r: Math.round(Math.min(canvas.width, canvas.height) * 0.03), // responsive radius
+    vy: 0,
+    jumping: false,
+    color: '#A020F0'
+  };
+
+  // Ground (Y position)
+  function getGroundY(){ return Math.round(canvas.height * 0.82); }
+  let groundY = getGroundY();
+
+  // Obstacles list
+  let obstacles = [];
+  let spawnTimer = 0;
+  const spawnIntervalBase = 1100; // ms
+
+  // Clouds (background)
+  let clouds = [];
+  function resetClouds(){
+    clouds = [
+      {x: canvas.width*0.2, y: canvas.height*0.12, w: 120, h: 60, speed:0.4},
+      {x: canvas.width*0.6, y: canvas.height*0.08, w: 150, h: 70, speed:0.35},
+      {x: canvas.width*0.95, y: canvas.height*0.18, w: 90, h: 45, speed:0.45}
+    ];
+  }
+  resetClouds();
+
+  // particles
+  let particles = [];
+
+  // UI elements
+  const uiLives = document.getElementById('uiLives');
+  const uiScore = document.getElementById('uiScore');
+  const jumpBtn = document.getElementById('jumpBtn');
+  const powerBtn = document.getElementById('powerBtn');
+  const restartBtn = document.getElementById('restartBtn');
+
+  // Sounds (hosted small clips)
+  const SND_JUMP = new Audio('https://cdn.pixabay.com/download/audio/2022/03/15/audio_7a33d7b0d1.mp3?filename=jump-145054.mp3');
+  const SND_EXPLODE = new Audio('https://cdn.pixabay.com/download/audio/2022/03/15/audio_34a0b7adf7.mp3?filename=explosion-6055.mp3');
+  const SND_HIT = new Audio('https://cdn.pixabay.com/download/audio/2022/03/15/audio_32941b6c16.mp3?filename=error-2-126514.mp3');
+
+  // Ensure short rewinds for repeated play
+  [SND_JUMP, SND_EXPLODE, SND_HIT].forEach(s => { s.preload='auto'; s.volume = 0.9; });
+
+  // -------------------------
+  // Helpers
+  // -------------------------
+  function spawnObstacle() {
+    // obstacle size var
+    const w = Math.round(Math.min(canvas.width, canvas.height) * 0.07);
+    const h = Math.round(Math.min(canvas.width, canvas.height) * 0.07);
+    obstacles.push({
+      x: canvas.width + 20,
+      y: groundY - h,
+      w, h,
+      destroyed:false
+    });
+  }
+
+  function spawnParticles(x, y, color='#FF9933', count=18){
+    for(let i=0;i<count;i++){
+      particles.push({
+        x, y,
+        vx: (Math.random()-0.5) * 6,
+        vy: (Math.random()-0.8) * -4 + (Math.random()*3),
+        life: 50 + Math.random()*20,
+        color,
+        size: 3 + Math.random()*3
+      });
+    }
+  }
+
+  function resetGame(){
+    running = true;
+    score = 0;
+    health = 10;
+    obstacles = [];
+    particles = [];
+    spawnTimer = 0;
+    baseSpeed = 5;
+    player.r = Math.round(Math.min(canvas.width, canvas.height) * 0.03);
+    player.y = groundY - player.r;
+    player.vy = 0;
+    player.jumping = false;
+    speedIncreaseTimer = 0;
+    resetClouds();
+    restartBtn.style.display = 'none';
+    uiLives.textContent = `❤️ Nyawa: ${health}`;
+    uiScore.textContent = `Skor: ${score}`;
+  }
+
+  // -------------------------
+  // Input (touch + keyboard)
+  // -------------------------
+  function doJump(){
+    if(!player.jumping && running){
+      player.jumping = true;
+      player.vy = -13; // jump power (strong)
+      try { SND_JUMP.currentTime = 0; SND_JUMP.play(); } catch(e){}
+    }
+  }
+
+  function doPower(){
+    if(!running) return;
+    // power kills any obstacle within radius in front of player
+    const powerRange = Math.round(canvas.width * 0.24);
+    let killed = 0;
+    for(let ob of obstacles){
+      if(!ob.destroyed && Math.abs((ob.x) - (player.x)) < powerRange && ob.y > groundY - ob.h - 5){
+        ob.destroyed = true;
+        spawnParticles(ob.x + ob.w/2, ob.y + ob.h/2, '#FFB84D', 20);
+        killed++;
+      }
+    }
+    if(killed>0){
+      try{ SND_EXPLODE.currentTime = 0; SND_EXPLODE.play(); }catch(e){}
+      // small score bonus
+      score += killed * 10;
+    }
+  }
+
+  // touch handlers (hold effect not needed; single tap)
+  jumpBtn.addEventListener('touchstart', (e)=>{ e.preventDefault(); doJump(); });
+  powerBtn.addEventListener('touchstart', (e)=>{ e.preventDefault(); doPower(); });
+
+  // keyboard
+  window.addEventListener('keydown', e=>{
+    if(e.key === ' '){ e.preventDefault(); doJump(); }
+    if(e.key.toLowerCase() === 'f'){ doPower(); }
+    if(e.key.toLowerCase() === 'r' && !running){ resetGame(); }
+  });
+
+  // restart
+  restartBtn.addEventListener('click', ()=>{
+    resetGame();
+    loop(perfNow());
+  });
+
+  // helpful to get timestamp
+  function perfNow(){ return window.performance && performance.now ? performance.now() : Date.now(); }
+
+  // -------------------------
+  // Main loop
+  // -------------------------
+  function loop(ts){
+    if(!lastTs) lastTs = ts;
+    const dt = Math.min(40, ts - lastTs); // ms, clamp to avoid huge jumps
+    lastTs = ts;
+
+    if(!running){
+      // draw last frame overlay (game over shown)
+      draw();
+      return;
+    }
+
+    // update logic
+    // increase base speed over time slightly
+    speedIncreaseTimer += dt;
+    if(speedIncreaseTimer > 4000){
+      baseSpeed += 0.25; // speed ramp
+      speedIncreaseTimer = 0;
+    }
+
+    // spawn obstacles using spawnTimer
+    spawnTimer += dt;
+    const interval = spawnIntervalBase - Math.min(600, Math.floor(score/10)); // faster as score grows
+    if(spawnTimer >= interval){
+      spawnTimer = 0;
+      spawnObstacle();
+    }
+
+    // update obstacles positions
+    for(let i = obstacles.length-1; i>=0; i--){
+      const ob = obstacles[i];
+      if(!ob.destroyed) ob.x -= baseSpeed;
+      else ob.x -= baseSpeed * 0.6; // destroyed still slide away
+      // remove off-screen
+      if(ob.x + ob.w < -50) obstacles.splice(i,1);
+    }
+
+    // update player gravity / jump
+    if(player.jumping){
+      player.vy += gravity;
+      player.y += player.vy;
+      if(player.y >= groundY - player.r){
+        player.y = groundY - player.r;
+        player.jumping = false;
+        player.vy = 0;
+      }
+    } else {
+      // keep snapped on ground
+      player.y = groundY - player.r;
+    }
+
+    // collisions (player vs obstacles) — only count if obstacle not destroyed
+    for(let ob of obstacles){
+      if(ob.destroyed) continue;
+      // circle-rect overlap test
+      const cx = Math.max(ob.x, Math.min(player.x, ob.x + ob.w));
+      const cy = Math.max(ob.y, Math.min(player.y, ob.y + ob.h));
+      const dx = cx - player.x;
+      const dy = cy - player.y;
+      if((dx*dx + dy*dy) < (player.r*player.r)){
+        // collision!
+        ob.destroyed = true;
+        spawnParticles(ob.x + ob.w/2, ob.y + ob.h/2, '#FF6A6A', 18);
+        try{ SND_HIT.currentTime = 0; SND_HIT.play(); }catch(e){}
+        health -= 1;
+        score = Math.max(0, score - 5); // penalty
+        uiLives.textContent = `❤️ Nyawa: ${health}`;
+        if(health <= 0){
+          running = false;
+          // show game over
+          restartBtn.style.display = 'block';
+        }
+      }
+    }
+
+    // update particles
+    for(let i = particles.length-1; i>=0; i--){
+      const p = particles[i];
+      p.x += p.vx;
+      p.y += p.vy;
+      p.vy += 0.15;
+      p.life--;
+      if(p.life <= 0) particles.splice(i,1);
+    }
+
+    // update clouds
+    for(let c of clouds){
+      c.x -= c.speed;
+      if(c.x + c.w < -50) c.x = canvas.width + 100;
+    }
+
+    // score increases over time
+    score += Math.floor(dt * 0.02); // speed of score gain
+    uiScore.textContent = `Skor: ${score}`;
+
+    // draw frame
+    draw();
+
+    // next
+    requestAnimationFrame(loop);
+  }
+
+  // -------------------------
+  // Drawing
+  // -------------------------
+  function draw(){
+    // clear
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+
+    // sky
+    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--sky') || '#77C5FF';
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+
+    // clouds
+    ctx.fillStyle = 'white';
+    for(let c of clouds){
+      ctx.beginPath();
+      ctx.ellipse(c.x, c.y, c.w, c.h, 0, 0, Math.PI*2);
+      ctx.fill();
+    }
+
+    // ground (parallax layers)
+    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--ground') || '#228B22';
+    ctx.fillRect(0, groundY, canvas.width, canvas.height - groundY);
+
+    // some ground details (moving stripes)
+    ctx.fillStyle = 'rgba(0,0,0,0.06)';
+    for(let i=0;i<canvas.width/60;i++){
+      const gx = (i*60 + (perfNow()*0.02) % 60);
+      ctx.fillRect(gx, groundY + 28, 30, 6);
+    }
+
+    // obstacles
+    for(let ob of obstacles){
+      if(!ob.destroyed){
+        ctx.fillStyle = '#8B4513';
+        ctx.fillRect(ob.x, ob.y, ob.w, ob.h);
+        // small highlight
+        ctx.fillStyle = 'rgba(255,255,255,0.08)';
+        ctx.fillRect(ob.x + 6, ob.y + 6, ob.w/2, ob.h/3);
+      } else {
+        // faded destroyed box or small crumb
+        ctx.fillStyle = 'rgba(139,69,19,0.35)';
+        ctx.fillRect(ob.x, ob.y, ob.w, ob.h);
+      }
+    }
+
+    // player (ball) — draw shadow
+    ctx.beginPath();
+    ctx.ellipse(player.x+4, groundY - 4 + 4, player.r*0.9, player.r*0.35, 0, 0, Math.PI*2);
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.fill();
+
+    // ball
+    ctx.beginPath();
+    ctx.arc(player.x, player.y, player.r, 0, Math.PI*2);
+    ctx.fillStyle = player.color;
+    ctx.fill();
+    // glossy highlight
+    ctx.beginPath();
+    ctx.arc(player.x - player.r*0.35, player.y - player.r*0.35, player.r*0.38, 0, Math.PI*2);
+    ctx.fillStyle = 'rgba(255,255,255,0.22)';
+    ctx.fill();
+
+    // particles
+    for(let p of particles){
+      ctx.beginPath();
+      ctx.fillStyle = p.color;
+      ctx.arc(p.x, p.y, p.size, 0, Math.PI*2);
+      ctx.fill();
+    }
+
+    // UI drawn by DOM, no need to draw text here (except Game Over)
+    if(!running){
+      ctx.fillStyle = 'rgba(0,0,0,0.55)';
+      ctx.fillRect(0,0,canvas.width,canvas.height);
+      ctx.fillStyle = '#ffdddd';
+      ctx.font = 'bold 42px Arial';
+      ctx.textAlign = 'center';
+      ctx.fillText('💀 GAME OVER 💀', canvas.width/2, canvas.height/2 - 20);
+      ctx.font = '18px Arial';
+      ctx.fillStyle = '#fff';
+      ctx.fillText('Ketuk Restart atau tekan R untuk main lagi', canvas.width/2, canvas.height/2 + 18);
+    }
+  }
+
+  // -------------------------
+  // init & start
+  // -------------------------
+  // place player on ground initially
+  function initPosition(){ groundY = getGroundY(); player.y = groundY - player.r; player.x = Math.round(canvas.width * 0.18); }
+  initPosition();
+  resetGame();
+
+  // allow first user interaction to enable audio in some mobile browsers
+  function enableAudioOnFirstTap(){
+    const once = ()=>{ try{ SND_JUMP.play().then(()=>SND_JUMP.pause()); SND_EX = true;}catch(e){}; window.removeEventListener('touchstart', once); };
+    window.addEventListener('touchstart', once, {passive:true});
+  }
+  enableAudioOnFirstTap();
+
+  // start loop
+  requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
